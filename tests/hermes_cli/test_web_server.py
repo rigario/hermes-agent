@@ -442,7 +442,6 @@ class TestWebServerEndpoints:
         assert row["archived"] is False
 
     def test_wake_with_work_ref_lists_and_gets_live_work(self):
-        """After POST /prompt with work_ref, list/get emit Hermes-owned live+work."""
         from hermes_state import SessionDB
 
         db = SessionDB()
@@ -459,6 +458,7 @@ class TestWebServerEndpoints:
         woken = wake.json()["session"]
         assert woken["live"] is True
         assert woken["metadata"]["work_ids"] == ["card-1"]
+        assert woken["metadata"]["work_results"] == {}
         assert woken["owner"] == "alpha"
         assert woken["profile"] == "default"
 
@@ -468,11 +468,13 @@ class TestWebServerEndpoints:
         )
         assert listed["live"] is True
         assert listed["metadata"]["work_ids"] == ["card-1"]
+        assert listed["metadata"]["work_results"] == {}
         assert listed["is_active"] is True
 
         detail = self.client.get("/api/sessions/wake-owner").json()
         assert detail["live"] is True
         assert detail["metadata"]["work_ids"] == ["card-1"]
+        assert detail["metadata"]["work_results"] == {}
 
         profile_listed = next(
             s for s in self.client.get("/api/profiles/sessions").json()["sessions"]
@@ -480,7 +482,10 @@ class TestWebServerEndpoints:
         )
         assert profile_listed["live"] is True
         assert profile_listed["metadata"]["work_ids"] == ["card-1"]
-        assert self.client.get("/api/profiles/sessions/wake-owner").json()["live"] is True
+        assert profile_listed["metadata"]["work_results"] == {}
+        profile_detail = self.client.get("/api/profiles/sessions/wake-owner").json()
+        assert profile_detail["live"] is True
+        assert profile_detail["metadata"]["work_results"] == {}
 
     def test_prompt_without_work_ref_does_not_invent_work_or_live(self):
         from hermes_state import SessionDB
@@ -496,6 +501,7 @@ class TestWebServerEndpoints:
         session = resp.json()["session"]
         assert session["live"] is False
         assert session["metadata"]["work_ids"] == []
+        assert session["metadata"]["work_results"] == {}
 
         listed = next(
             s for s in self.client.get("/api/sessions").json()["sessions"]
@@ -504,9 +510,9 @@ class TestWebServerEndpoints:
         assert listed["is_active"] is True
         assert listed["live"] is False
         assert listed["metadata"]["work_ids"] == []
+        assert listed["metadata"]["work_results"] == {}
 
     def test_is_active_alone_is_not_live(self):
-        """Dashboard recency (is_active) is not live."""
         from hermes_state import SessionDB
 
         db = SessionDB()
@@ -522,9 +528,67 @@ class TestWebServerEndpoints:
         assert listed["is_active"] is True
         assert listed["live"] is False
         assert listed["metadata"]["work_ids"] == []
+        assert listed["metadata"]["work_results"] == {}
         detail = self.client.get("/api/sessions/active-only").json()
         assert detail["live"] is False
         assert detail["metadata"]["work_ids"] == []
+        assert detail["metadata"]["work_results"] == {}
+
+    def test_mark_terminal_appears_on_get_for_that_work_ref_only(self):
+        from hermes_state import SessionDB
+
+        db = SessionDB()
+        try:
+            db.create_session(session_id="wake-two", source="cli")
+        finally:
+            db.close()
+
+        first = self.client.post(
+            "/api/sessions/wake-two/prompt",
+            json={"work_ref": "card-1"},
+        )
+        second = self.client.post(
+            "/api/sessions/wake-two/prompt",
+            json={"work_ref": "card-2"},
+        )
+        assert first.status_code == 200
+        assert second.status_code == 200
+
+        db = SessionDB()
+        try:
+            assert db.mark_session_work("wake-two", "card-1", "completed") is True
+        finally:
+            db.close()
+
+        expected_ids = ["card-1", "card-2"]
+        expected_results = {"card-1": {"status": "completed"}}
+
+        listed = next(
+            s for s in self.client.get("/api/sessions").json()["sessions"]
+            if s["id"] == "wake-two"
+        )
+        assert listed["live"] is True
+        assert listed["metadata"]["work_ids"] == expected_ids
+        assert listed["metadata"]["work_results"] == expected_results
+        assert "card-2" not in listed["metadata"]["work_results"]
+
+        detail = self.client.get("/api/sessions/wake-two").json()
+        assert detail["live"] is True
+        assert detail["metadata"]["work_ids"] == expected_ids
+        assert detail["metadata"]["work_results"] == expected_results
+
+        profile_listed = next(
+            s for s in self.client.get("/api/profiles/sessions").json()["sessions"]
+            if s["id"] == "wake-two"
+        )
+        assert profile_listed["live"] is True
+        assert profile_listed["metadata"]["work_ids"] == expected_ids
+        assert profile_listed["metadata"]["work_results"] == expected_results
+
+        profile_detail = self.client.get("/api/profiles/sessions/wake-two").json()
+        assert profile_detail["live"] is True
+        assert profile_detail["metadata"]["work_ids"] == expected_ids
+        assert profile_detail["metadata"]["work_results"] == expected_results
 
     def test_rename_response_omits_archived_when_not_set(self):
         """Title-only PATCH keeps its legacy {ok, title} response shape."""

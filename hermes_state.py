@@ -125,6 +125,9 @@ def parse_session_metadata(raw: Any) -> Dict[str, Any]:
     return {}
 
 
+SESSION_WORK_RESULT_STATUSES = frozenset({"completed", "failed"})
+
+
 def session_owned_work_ids(metadata: Dict[str, Any]) -> List[str]:
     """Return work ids Hermes stored. Empty means none — never invent."""
     raw = metadata.get("work_ids")
@@ -145,19 +148,37 @@ def session_owned_work_ids(metadata: Dict[str, Any]) -> List[str]:
     return owned
 
 
-def apply_session_live_work(session: Dict[str, Any]) -> Dict[str, Any]:
-    """Project Hermes-owned ``live`` and ``metadata.work_ids`` onto a session row.
+def session_owned_work_results(
+    metadata: Dict[str, Any], work_ids: Optional[List[str]] = None
+) -> Dict[str, Dict[str, str]]:
+    raw = metadata.get("work_results")
+    if not isinstance(raw, dict):
+        raw = {}
+    if work_ids is None:
+        work_ids = session_owned_work_ids(metadata)
+    results: Dict[str, Dict[str, str]] = {}
+    for work_id in work_ids:
+        entry = raw.get(work_id)
+        if not isinstance(entry, dict):
+            continue
+        status = str(entry.get("status") or "").strip()
+        if status not in SESSION_WORK_RESULT_STATUSES:
+            continue
+        results[work_id] = {"status": status}
+    return results
 
-    ``is_active`` is a dashboard activity heuristic and is not live. A
-    session is live only when Hermes stored that fact (Work Start wake).
-    Work ids are only those Hermes persisted — omit/empty stays honest.
-    """
+
+def apply_session_live_work(session: Dict[str, Any]) -> Dict[str, Any]:
+    """Project Hermes-owned ``live``, ``work_ids``, and ``work_results``."""
     meta = parse_session_metadata(session.get("metadata"))
     work_ids = session_owned_work_ids(meta)
     archived = bool(session.get("archived"))
     live = bool(meta.get("live")) and not archived
     session["live"] = live
-    session["metadata"] = {"work_ids": work_ids}
+    session["metadata"] = {
+        "work_ids": work_ids,
+        "work_results": session_owned_work_results(meta, work_ids),
+    }
     owner = str(meta.get("owner") or session.get("owner") or "").strip()
     profile = str(meta.get("profile") or session.get("profile") or "").strip()
     if owner:
@@ -1551,6 +1572,28 @@ class SessionDB:
             meta["owner"] = owner_id
         if profile_id:
             meta["profile"] = profile_id
+        return self.set_session_metadata(session_id, meta)
+
+    def mark_session_work(
+        self,
+        session_id: str,
+        work_ref: str,
+        status: str,
+    ) -> bool:
+        """Persist a terminal result for a work id this session already owns."""
+        work_id = str(work_ref or "").strip()
+        status_id = str(status or "").strip()
+        if (
+            not work_id
+            or status_id not in SESSION_WORK_RESULT_STATUSES
+            or not self.get_session(session_id)
+        ):
+            return False
+        meta = self.get_session_metadata(session_id)
+        if work_id not in session_owned_work_ids(meta):
+            return False
+        meta["work_results"] = session_owned_work_results(meta)
+        meta["work_results"][work_id] = {"status": status_id}
         return self.set_session_metadata(session_id, meta)
 
     def get_session_by_title(self, title: str) -> Optional[Dict[str, Any]]:
