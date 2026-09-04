@@ -9,6 +9,7 @@ from hermes_state import (
     SessionDB,
     apply_session_live_work,
     session_owned_work_ids,
+    session_owned_work_results,
 )
 
 
@@ -3768,6 +3769,7 @@ class TestSessionLiveWork:
         viewed = apply_session_live_work(row)
         assert viewed["live"] is True
         assert viewed["metadata"]["work_ids"] == ["work-a"]
+        assert viewed["metadata"]["work_results"] == {}
         assert viewed["owner"] == "alpha"
         assert viewed["profile"] == "default"
 
@@ -3779,11 +3781,13 @@ class TestSessionLiveWork:
         viewed = apply_session_live_work(row)
         assert viewed["live"] is False
         assert viewed["metadata"]["work_ids"] == []
+        assert viewed["metadata"]["work_results"] == {}
 
     def test_apply_does_not_invent_work_or_live(self):
         viewed = apply_session_live_work({"id": "s1", "archived": 0, "metadata": None})
         assert viewed["live"] is False
         assert viewed["metadata"]["work_ids"] == []
+        assert viewed["metadata"]["work_results"] == {}
         assert "owner" not in viewed
 
     def test_archived_session_is_not_live(self, db):
@@ -3795,9 +3799,89 @@ class TestSessionLiveWork:
         viewed = apply_session_live_work(row)
         assert viewed["live"] is False
         assert viewed["metadata"]["work_ids"] == ["work-a"]
+        assert viewed["metadata"]["work_results"] == {}
 
     def test_owned_work_ids_dedupe_and_ignore_empty(self):
         assert session_owned_work_ids({"work_ids": ["a", "a", "", "b"]}) == ["a", "b"]
+        assert session_owned_work_results({"work_ids": ["a", "a", "", "b"]}) == {}
+
+    def test_mark_terminal_for_owned_work_ref_only(self, db):
+        db.create_session(session_id="s1", source="cli")
+        db.attach_session_work("s1", "work-a")
+        db.attach_session_work("s1", "work-b")
+        assert db.mark_session_work("s1", "work-a", "completed") is True
+        meta = db.get_session_metadata("s1")
+        assert meta["work_results"] == {"work-a": {"status": "completed"}}
+        row = db.get_session("s1")
+        assert row is not None
+        viewed = apply_session_live_work(row)
+        assert viewed["metadata"]["work_ids"] == ["work-a", "work-b"]
+        assert viewed["metadata"]["work_results"] == {"work-a": {"status": "completed"}}
+        assert "work-b" not in viewed["metadata"]["work_results"]
+
+    def test_mark_failed_is_terminal(self, db):
+        db.create_session(session_id="s1", source="cli")
+        db.attach_session_work("s1", "work-a")
+        assert db.mark_session_work("s1", "work-a", "failed") is True
+        viewed = apply_session_live_work(db.get_session("s1"))
+        assert viewed["metadata"]["work_results"] == {"work-a": {"status": "failed"}}
+
+    def test_mark_unknown_work_ref_is_refused(self, db):
+        db.create_session(session_id="s1", source="cli")
+        db.attach_session_work("s1", "work-a")
+        assert db.mark_session_work("s1", "work-b", "completed") is False
+        viewed = apply_session_live_work(db.get_session("s1"))
+        assert viewed["metadata"]["work_ids"] == ["work-a"]
+        assert viewed["metadata"]["work_results"] == {}
+
+    def test_mark_invalid_status_is_refused(self, db):
+        db.create_session(session_id="s1", source="cli")
+        db.attach_session_work("s1", "work-a")
+        for status in ("timeout", "done", ""):
+            assert db.mark_session_work("s1", "work-a", status) is False
+        viewed = apply_session_live_work(db.get_session("s1"))
+        assert viewed["metadata"]["work_results"] == {}
+
+    def test_mark_empty_or_missing_session_is_refused(self, db):
+        db.create_session(session_id="s1", source="cli")
+        db.attach_session_work("s1", "work-a")
+        assert db.mark_session_work("s1", "  ", "completed") is False
+        assert db.mark_session_work("missing", "work-a", "completed") is False
+        viewed = apply_session_live_work(db.get_session("s1"))
+        assert viewed["metadata"]["work_results"] == {}
+
+    def test_mark_is_idempotent(self, db):
+        db.create_session(session_id="s1", source="cli")
+        db.attach_session_work("s1", "work-a")
+        assert db.mark_session_work("s1", "work-a", "completed") is True
+        assert db.mark_session_work("s1", "work-a", "completed") is True
+        viewed = apply_session_live_work(db.get_session("s1"))
+        assert viewed["metadata"]["work_results"] == {"work-a": {"status": "completed"}}
+
+    def test_apply_drops_orphan_and_invalid_results(self):
+        viewed = apply_session_live_work({
+            "id": "s1",
+            "archived": 0,
+            "metadata": {
+                "live": True,
+                "work_ids": ["work-a"],
+                "work_results": {
+                    "work-b": {"status": "completed"},
+                    "work-a": {"status": "timeout"},
+                    "also": "not-a-dict",
+                },
+            },
+        })
+        assert viewed["metadata"]["work_ids"] == ["work-a"]
+        assert viewed["metadata"]["work_results"] == {}
+
+    def test_handoff_state_is_not_work_result(self, db):
+        db.create_session(session_id="s1", source="cli")
+        db.attach_session_work("s1", "work-a")
+        db.complete_handoff("s1")
+        viewed = apply_session_live_work(db.get_session("s1"))
+        assert db.get_handoff_state("s1")["state"] == "completed"
+        assert viewed["metadata"]["work_results"] == {}
 
 
 class TestSessionArchive:

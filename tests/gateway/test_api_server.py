@@ -3533,23 +3533,27 @@ class TestApiServerSessionLiveWork:
                 body = await wake.json()
                 assert body["session"]["live"] is True
                 assert body["session"]["metadata"]["work_ids"] == ["card-1"]
+                assert body["session"]["metadata"]["work_results"] == {}
 
                 listed = await cli.get("/api/sessions")
                 rows = (await listed.json())["data"]
                 row = next(s for s in rows if s["id"] == "api-wake")
                 assert row["live"] is True
                 assert row["metadata"]["work_ids"] == ["card-1"]
+                assert row["metadata"]["work_results"] == {}
                 assert "is_active" not in row
 
                 got = await cli.get("/api/sessions/api-wake")
                 session = (await got.json())["session"]
                 assert session["live"] is True
                 assert session["metadata"]["work_ids"] == ["card-1"]
+                assert session["metadata"]["work_results"] == {}
 
                 profile_list = await cli.get("/api/profiles/sessions")
                 prow = next(s for s in (await profile_list.json())["data"] if s["id"] == "api-wake")
                 assert prow["live"] is True
                 assert prow["metadata"]["work_ids"] == ["card-1"]
+                assert prow["metadata"]["work_results"] == {}
         finally:
             db.close()
 
@@ -3568,5 +3572,59 @@ class TestApiServerSessionLiveWork:
                 row = next(s for s in (await listed.json())["data"] if s["id"] == "api-idle")
                 assert row["live"] is False
                 assert row["metadata"]["work_ids"] == []
+                assert row["metadata"]["work_results"] == {}
+        finally:
+            db.close()
+
+    @pytest.mark.asyncio
+    async def test_mark_terminal_emits_that_work_ref_only(self, adapter, tmp_path, monkeypatch):
+        from hermes_state import SessionDB
+
+        db_path = tmp_path / "sessions.db"
+        db = SessionDB(db_path=db_path)
+        db.create_session(session_id="api-two", source="api_server")
+        monkeypatch.setattr(adapter, "_ensure_session_db", lambda: db)
+        try:
+            app = _session_app(adapter)
+            async with TestClient(TestServer(app)) as cli:
+                first = await cli.post(
+                    "/api/sessions/api-two/prompt",
+                    json={"work_ref": "card-1"},
+                )
+                second = await cli.post(
+                    "/api/sessions/api-two/prompt",
+                    json={"work_ref": "card-2"},
+                )
+                assert first.status == 200
+                assert second.status == 200
+                assert db.mark_session_work("api-two", "card-1", "failed") is True
+
+                expected_ids = ["card-1", "card-2"]
+                expected_results = {"card-1": {"status": "failed"}}
+
+                listed = await cli.get("/api/sessions")
+                row = next(s for s in (await listed.json())["data"] if s["id"] == "api-two")
+                assert row["live"] is True
+                assert row["metadata"]["work_ids"] == expected_ids
+                assert row["metadata"]["work_results"] == expected_results
+                assert "card-2" not in row["metadata"]["work_results"]
+
+                got = await cli.get("/api/sessions/api-two")
+                session = (await got.json())["session"]
+                assert session["live"] is True
+                assert session["metadata"]["work_ids"] == expected_ids
+                assert session["metadata"]["work_results"] == expected_results
+
+                profile_list = await cli.get("/api/profiles/sessions")
+                prow = next(s for s in (await profile_list.json())["data"] if s["id"] == "api-two")
+                assert prow["live"] is True
+                assert prow["metadata"]["work_ids"] == expected_ids
+                assert prow["metadata"]["work_results"] == expected_results
+
+                profile_got = await cli.get("/api/profiles/sessions/api-two")
+                psession = (await profile_got.json())["session"]
+                assert psession["live"] is True
+                assert psession["metadata"]["work_ids"] == expected_ids
+                assert psession["metadata"]["work_results"] == expected_results
         finally:
             db.close()
