@@ -151,7 +151,6 @@ def session_owned_work_ids(metadata: Dict[str, Any]) -> List[str]:
 def session_owned_work_results(
     metadata: Dict[str, Any], work_ids: Optional[List[str]] = None
 ) -> Dict[str, Dict[str, str]]:
-    """Return terminal results Hermes stored for owned work ids. Never invent."""
     raw = metadata.get("work_results")
     if not isinstance(raw, dict):
         raw = {}
@@ -170,13 +169,7 @@ def session_owned_work_results(
 
 
 def apply_session_live_work(session: Dict[str, Any]) -> Dict[str, Any]:
-    """Project Hermes-owned ``live``, ``work_ids``, and ``work_results``.
-
-    ``is_active`` is a dashboard activity heuristic and is not live. A
-    session is live only when Hermes stored that fact (Work Start wake).
-    Work ids and results are only those Hermes persisted — omit/empty
-    stays honest.
-    """
+    """Project Hermes-owned ``live``, ``work_ids``, and ``work_results``."""
     meta = parse_session_metadata(session.get("metadata"))
     work_ids = session_owned_work_ids(meta)
     archived = bool(session.get("archived"))
@@ -1587,11 +1580,7 @@ class SessionDB:
         work_ref: str,
         status: str,
     ) -> bool:
-        """Persist a terminal result for a work id this session already owns.
-
-        Empty/unknown refs and unknown statuses are refused so list/get
-        never invent work or Done.
-        """
+        """Persist a terminal result for a work id this session already owns."""
         work_id = str(work_ref or "").strip()
         status_id = str(status or "").strip()
         if (

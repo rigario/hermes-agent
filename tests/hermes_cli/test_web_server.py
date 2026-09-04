@@ -442,7 +442,6 @@ class TestWebServerEndpoints:
         assert row["archived"] is False
 
     def test_wake_with_work_ref_lists_and_gets_live_work(self):
-        """After POST /prompt with work_ref, list/get emit Hermes-owned live+work."""
         from hermes_state import SessionDB
 
         db = SessionDB()
@@ -514,7 +513,6 @@ class TestWebServerEndpoints:
         assert listed["metadata"]["work_results"] == {}
 
     def test_is_active_alone_is_not_live(self):
-        """Dashboard recency (is_active) is not live."""
         from hermes_state import SessionDB
 
         db = SessionDB()
