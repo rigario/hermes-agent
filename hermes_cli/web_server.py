@@ -6177,9 +6177,9 @@ async def list_profiles_endpoint():
         return {"profiles": _fallback_profile_dicts(profiles_mod)}
 
 
-# Literal ``/api/profiles/sessions`` family — Weave probes these as the
-# profile-scoped alias of dashboard ``/api/sessions``. Register before
-# ``/api/profiles/{name}`` so ``sessions`` is not captured as a profile name.
+# Literal ``/api/profiles/sessions`` family — profile-scoped alias of
+# dashboard ``/api/sessions``. Register before ``/api/profiles/{name}``
+# so ``sessions`` is not captured as a profile name.
 @app.get("/api/profiles/sessions")
 async def get_profile_sessions(
     limit: int = 20,

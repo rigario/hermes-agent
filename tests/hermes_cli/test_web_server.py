@@ -453,12 +453,12 @@ class TestWebServerEndpoints:
 
         wake = self.client.post(
             "/api/sessions/wake-owner/prompt",
-            json={"work_ref": "99503cb2", "owner": "alpha", "profile": "default"},
+            json={"work_ref": "card-1", "owner": "alpha", "profile": "default"},
         )
         assert wake.status_code == 200
         woken = wake.json()["session"]
         assert woken["live"] is True
-        assert woken["metadata"]["work_ids"] == ["99503cb2"]
+        assert woken["metadata"]["work_ids"] == ["card-1"]
         assert woken["owner"] == "alpha"
         assert woken["profile"] == "default"
 
@@ -467,19 +467,19 @@ class TestWebServerEndpoints:
             if s["id"] == "wake-owner"
         )
         assert listed["live"] is True
-        assert listed["metadata"]["work_ids"] == ["99503cb2"]
+        assert listed["metadata"]["work_ids"] == ["card-1"]
         assert listed["is_active"] is True
 
         detail = self.client.get("/api/sessions/wake-owner").json()
         assert detail["live"] is True
-        assert detail["metadata"]["work_ids"] == ["99503cb2"]
+        assert detail["metadata"]["work_ids"] == ["card-1"]
 
         profile_listed = next(
             s for s in self.client.get("/api/profiles/sessions").json()["sessions"]
             if s["id"] == "wake-owner"
         )
         assert profile_listed["live"] is True
-        assert profile_listed["metadata"]["work_ids"] == ["99503cb2"]
+        assert profile_listed["metadata"]["work_ids"] == ["card-1"]
         assert self.client.get("/api/profiles/sessions/wake-owner").json()["live"] is True
 
     def test_prompt_without_work_ref_does_not_invent_work_or_live(self):
@@ -506,7 +506,7 @@ class TestWebServerEndpoints:
         assert listed["metadata"]["work_ids"] == []
 
     def test_is_active_alone_is_not_live(self):
-        """Dashboard recency (is_active) must not satisfy the Weave live contract."""
+        """Dashboard recency (is_active) is not live."""
         from hermes_state import SessionDB
 
         db = SessionDB()
