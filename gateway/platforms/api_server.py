@@ -1137,6 +1137,7 @@ class APIServerAdapter(BasePlatformAdapter):
                 "sessions": {"method": "GET", "path": "/api/sessions"},
                 "session_create": {"method": "POST", "path": "/api/sessions"},
                 "session": {"method": "GET", "path": "/api/sessions/{session_id}"},
+                "session_prompt": {"method": "POST", "path": "/api/sessions/{session_id}/prompt"},
                 "session_update": {"method": "PATCH", "path": "/api/sessions/{session_id}"},
                 "session_delete": {"method": "DELETE", "path": "/api/sessions/{session_id}"},
                 "session_messages": {"method": "GET", "path": "/api/sessions/{session_id}/messages"},
@@ -1250,15 +1251,17 @@ class APIServerAdapter(BasePlatformAdapter):
     @staticmethod
     def _session_response(session: Dict[str, Any]) -> Dict[str, Any]:
         """Return a stable, client-safe session representation."""
+        from hermes_state import apply_session_live_work
+        viewed = apply_session_live_work(dict(session))
         safe_keys = (
             "id", "source", "user_id", "model", "title", "started_at", "ended_at",
             "end_reason", "message_count", "tool_call_count", "input_tokens",
             "output_tokens", "cache_read_tokens", "cache_write_tokens",
             "reasoning_tokens", "estimated_cost_usd", "actual_cost_usd",
             "api_call_count", "parent_session_id", "last_active", "preview",
-            "_lineage_root_id",
+            "_lineage_root_id", "live", "metadata", "owner", "profile",
         )
-        payload = {key: session.get(key) for key in safe_keys if key in session}
+        payload = {key: viewed.get(key) for key in safe_keys if key in viewed}
         # Avoid exposing full system prompts/model_config through the client API;
         # callers only need to know whether those snapshots exist.
         payload["has_system_prompt"] = bool(session.get("system_prompt"))
@@ -1405,6 +1408,40 @@ class APIServerAdapter(BasePlatformAdapter):
             db.end_session(session_id, str(body["end_reason"]))
         session = db.get_session(session_id) or session
         return web.json_response({"object": "hermes.session", "session": self._session_response(session)})
+
+    async def _handle_session_prompt(self, request: "web.Request") -> "web.Response":
+        """POST /api/sessions/{session_id}/prompt — persist Work Start work_ref."""
+        auth_err = self._check_auth(request)
+        if auth_err:
+            return auth_err
+        session_id = request.match_info["session_id"]
+        session, err = self._get_existing_session_or_404(session_id)
+        if err:
+            return err
+        body, err = await self._read_json_body(request)
+        if err:
+            return err
+        work_ref = str(body.get("work_ref") or body.get("work_id") or "").strip()
+        if work_ref:
+            db = self._ensure_session_db()
+            owner = str(body.get("owner") or "").strip() or None
+            profile = str(body.get("profile") or "").strip() or None
+            db.attach_session_work(session_id, work_ref, owner=owner, profile=profile)
+            refreshed = db.get_session(session_id)
+            if refreshed:
+                session = refreshed
+        if not session:
+            return web.json_response(
+                _openai_error(f"Session not found: {session_id}", code="session_not_found"),
+                status=404,
+            )
+        return web.json_response({
+            "object": "hermes.session",
+            "accepted": True,
+            "ok": True,
+            "session_id": session_id,
+            "session": self._session_response(session),
+        })
 
     async def _handle_delete_session(self, request: "web.Request") -> "web.Response":
         """DELETE /api/sessions/{session_id}."""
@@ -4102,6 +4139,13 @@ class APIServerAdapter(BasePlatformAdapter):
             self._app.router.add_get("/api/sessions/{session_id}", self._handle_get_session)
             self._app.router.add_patch("/api/sessions/{session_id}", self._handle_patch_session)
             self._app.router.add_delete("/api/sessions/{session_id}", self._handle_delete_session)
+            self._app.router.add_post("/api/sessions/{session_id}/prompt", self._handle_session_prompt)
+            self._app.router.add_get("/api/profiles/sessions", self._handle_list_sessions)
+            self._app.router.add_get("/api/profiles/sessions/{session_id}", self._handle_get_session)
+            self._app.router.add_post("/api/profiles/sessions/{session_id}/prompt", self._handle_session_prompt)
+            self._app.router.add_get("/sessions", self._handle_list_sessions)
+            self._app.router.add_get("/sessions/{session_id}", self._handle_get_session)
+            self._app.router.add_post("/sessions/{session_id}/prompt", self._handle_session_prompt)
             self._app.router.add_get("/api/sessions/{session_id}/messages", self._handle_session_messages)
             self._app.router.add_post("/api/sessions/{session_id}/fork", self._handle_fork_session)
             self._app.router.add_post("/api/sessions/{session_id}/chat", self._handle_session_chat)

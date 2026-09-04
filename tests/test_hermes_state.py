@@ -4,7 +4,12 @@ import sqlite3
 import time
 import pytest
 
-from hermes_state import SCHEMA_SQL, SessionDB
+from hermes_state import (
+    SCHEMA_SQL,
+    SessionDB,
+    apply_session_live_work,
+    session_owned_work_ids,
+)
 
 
 class _NoFtsCursor(sqlite3.Cursor):
@@ -3746,6 +3751,53 @@ class TestApplyWalProbe:
         assert any("journal_mode=WAL" in sql for sql in conn.executed), (
             "set-pragma must fire when probe returns 'delete'"
         )
+
+
+class TestSessionLiveWork:
+    """Hermes-owned live + work_ids. is_active is not this."""
+
+    def test_attach_work_marks_live_and_stores_ids(self, db):
+        db.create_session(session_id="s1", source="cli")
+        assert db.attach_session_work("s1", "work-a", owner="alpha", profile="default")
+        assert db.attach_session_work("s1", "work-a") is True
+        meta = db.get_session_metadata("s1")
+        assert meta["live"] is True
+        assert meta["work_ids"] == ["work-a"]
+        row = db.get_session("s1")
+        assert row is not None
+        viewed = apply_session_live_work(row)
+        assert viewed["live"] is True
+        assert viewed["metadata"]["work_ids"] == ["work-a"]
+        assert viewed["owner"] == "alpha"
+        assert viewed["profile"] == "default"
+
+    def test_attach_empty_work_ref_is_refused(self, db):
+        db.create_session(session_id="s1", source="cli")
+        assert db.attach_session_work("s1", "  ") is False
+        row = db.get_session("s1")
+        assert row is not None
+        viewed = apply_session_live_work(row)
+        assert viewed["live"] is False
+        assert viewed["metadata"]["work_ids"] == []
+
+    def test_apply_does_not_invent_work_or_live(self):
+        viewed = apply_session_live_work({"id": "s1", "archived": 0, "metadata": None})
+        assert viewed["live"] is False
+        assert viewed["metadata"]["work_ids"] == []
+        assert "owner" not in viewed
+
+    def test_archived_session_is_not_live(self, db):
+        db.create_session(session_id="s1", source="cli")
+        db.attach_session_work("s1", "work-a")
+        db.set_session_archived("s1", True)
+        row = db.get_session("s1")
+        assert row is not None
+        viewed = apply_session_live_work(row)
+        assert viewed["live"] is False
+        assert viewed["metadata"]["work_ids"] == ["work-a"]
+
+    def test_owned_work_ids_dedupe_and_ignore_empty(self):
+        assert session_owned_work_ids({"work_ids": ["a", "a", "", "b"]}) == ["a", "b"]
 
 
 class TestSessionArchive:

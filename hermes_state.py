@@ -110,6 +110,63 @@ def get_last_init_error() -> Optional[str]:
     return _last_init_error
 
 
+def parse_session_metadata(raw: Any) -> Dict[str, Any]:
+    """Parse the Hermes-owned session metadata JSON blob."""
+    if isinstance(raw, dict):
+        return dict(raw)
+    if not raw:
+        return {}
+    if isinstance(raw, str):
+        try:
+            parsed = json.loads(raw)
+        except (TypeError, ValueError):
+            return {}
+        return parsed if isinstance(parsed, dict) else {}
+    return {}
+
+
+def session_owned_work_ids(metadata: Dict[str, Any]) -> List[str]:
+    """Return work ids Hermes stored. Empty means none — never invent."""
+    raw = metadata.get("work_ids")
+    if raw is None:
+        raw = metadata.get("work_refs")
+    if isinstance(raw, str):
+        raw = [raw]
+    if not isinstance(raw, (list, tuple)):
+        return []
+    seen = set()
+    owned: List[str] = []
+    for item in raw:
+        work_id = str(item or "").strip()
+        if not work_id or work_id in seen:
+            continue
+        seen.add(work_id)
+        owned.append(work_id)
+    return owned
+
+
+def apply_session_live_work(session: Dict[str, Any]) -> Dict[str, Any]:
+    """Project Hermes-owned ``live`` and ``metadata.work_ids`` onto a session row.
+
+    ``is_active`` is a dashboard activity heuristic and is not live. A
+    session is live only when Hermes stored that fact (Work Start wake).
+    Work ids are only those Hermes persisted — omit/empty stays honest.
+    """
+    meta = parse_session_metadata(session.get("metadata"))
+    work_ids = session_owned_work_ids(meta)
+    archived = bool(session.get("archived"))
+    live = bool(meta.get("live")) and not archived
+    session["live"] = live
+    session["metadata"] = {"work_ids": work_ids}
+    owner = str(meta.get("owner") or session.get("owner") or "").strip()
+    profile = str(meta.get("profile") or session.get("profile") or "").strip()
+    if owner:
+        session["owner"] = owner
+    if profile:
+        session["profile"] = profile
+    return session
+
+
 def format_session_db_unavailable(prefix: str = "Session database not available") -> str:
     """Format a user-facing 'session DB unavailable' message with cause.
 
@@ -265,6 +322,7 @@ CREATE TABLE IF NOT EXISTS sessions (
     handoff_error TEXT,
     rewind_count INTEGER NOT NULL DEFAULT 0,
     archived INTEGER NOT NULL DEFAULT 0,
+    metadata TEXT,
     FOREIGN KEY (parent_session_id) REFERENCES sessions(id)
 );
 
@@ -1444,6 +1502,57 @@ class SessionDB:
         rowcount = self._execute_write(_do)
         return rowcount > 0
 
+    def get_session_metadata(self, session_id: str) -> Dict[str, Any]:
+        """Return Hermes-owned session metadata, or ``{}`` if unset."""
+        session = self.get_session(session_id)
+        if not session:
+            return {}
+        return parse_session_metadata(session.get("metadata"))
+
+    def set_session_metadata(self, session_id: str, metadata: Dict[str, Any]) -> bool:
+        """Replace Hermes-owned session metadata. Returns True if a row updated."""
+        payload = json.dumps(metadata if isinstance(metadata, dict) else {})
+
+        def _do(conn):
+            cursor = conn.execute(
+                "UPDATE sessions SET metadata = ? WHERE id = ?",
+                (payload, session_id),
+            )
+            return cursor.rowcount
+
+        return self._execute_write(_do) > 0
+
+    def attach_session_work(
+        self,
+        session_id: str,
+        work_ref: str,
+        *,
+        owner: Optional[str] = None,
+        profile: Optional[str] = None,
+    ) -> bool:
+        """Persist a work id this session owns and mark the session live.
+
+        ``work_ref`` is required. Empty/missing refs are refused so list/get
+        never invent work. Owner/profile are stored only when the wake
+        supplies them — this path does not mint a default identity.
+        """
+        work_id = str(work_ref or "").strip()
+        if not work_id or not self.get_session(session_id):
+            return False
+        meta = self.get_session_metadata(session_id)
+        work_ids = session_owned_work_ids(meta)
+        if work_id not in work_ids:
+            work_ids.append(work_id)
+        meta["work_ids"] = work_ids
+        meta["live"] = True
+        owner_id = str(owner or "").strip()
+        profile_id = str(profile or "").strip()
+        if owner_id:
+            meta["owner"] = owner_id
+        if profile_id:
+            meta["profile"] = profile_id
+        return self.set_session_metadata(session_id, meta)
+
     def get_session_by_title(self, title: str) -> Optional[Dict[str, Any]]:
         """Look up a session by exact title. Returns session dict or None."""
         with self._lock:
@@ -1743,7 +1852,7 @@ class SessionDB:
                 for key in (
                     "id", "ended_at", "end_reason", "message_count",
                     "tool_call_count", "title", "last_active", "preview",
-                    "model", "system_prompt", "cwd",
+                    "model", "system_prompt", "cwd", "metadata",
                 ):
                     if key in tip_row:
                         merged[key] = tip_row[key]
