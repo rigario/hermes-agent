@@ -3495,3 +3495,78 @@ class TestSessionKeyHeader:
             assert resp.status == 200
             data = await resp.json()
             assert data["features"]["session_key_header"] == "X-Hermes-Session-Key"
+
+
+def _session_app(adapter: APIServerAdapter) -> web.Application:
+    """Minimal aiohttp app with the session list/get/prompt surface."""
+    mws = [mw for mw in (cors_middleware, security_headers_middleware) if mw is not None]
+    app = web.Application(middlewares=mws)
+    app["api_server_adapter"] = adapter
+    app.router.add_get("/api/sessions", adapter._handle_list_sessions)
+    app.router.add_get("/api/sessions/{session_id}", adapter._handle_get_session)
+    app.router.add_post("/api/sessions/{session_id}/prompt", adapter._handle_session_prompt)
+    app.router.add_get("/api/profiles/sessions", adapter._handle_list_sessions)
+    app.router.add_get("/api/profiles/sessions/{session_id}", adapter._handle_get_session)
+    app.router.add_post("/api/profiles/sessions/{session_id}/prompt", adapter._handle_session_prompt)
+    return app
+
+
+class TestApiServerSessionLiveWork:
+    """api_server list/get/prompt must emit Hermes-owned live+work, not invent it."""
+
+    @pytest.mark.asyncio
+    async def test_wake_then_list_get_show_live_work(self, adapter, tmp_path, monkeypatch):
+        from hermes_state import SessionDB
+
+        db_path = tmp_path / "sessions.db"
+        db = SessionDB(db_path=db_path)
+        db.create_session(session_id="api-wake", source="api_server")
+        monkeypatch.setattr(adapter, "_ensure_session_db", lambda: db)
+        try:
+            app = _session_app(adapter)
+            async with TestClient(TestServer(app)) as cli:
+                wake = await cli.post(
+                    "/api/sessions/api-wake/prompt",
+                    json={"work_ref": "card-1", "owner": "alpha", "profile": "default"},
+                )
+                assert wake.status == 200
+                body = await wake.json()
+                assert body["session"]["live"] is True
+                assert body["session"]["metadata"]["work_ids"] == ["card-1"]
+
+                listed = await cli.get("/api/sessions")
+                rows = (await listed.json())["data"]
+                row = next(s for s in rows if s["id"] == "api-wake")
+                assert row["live"] is True
+                assert row["metadata"]["work_ids"] == ["card-1"]
+                assert "is_active" not in row
+
+                got = await cli.get("/api/sessions/api-wake")
+                session = (await got.json())["session"]
+                assert session["live"] is True
+                assert session["metadata"]["work_ids"] == ["card-1"]
+
+                profile_list = await cli.get("/api/profiles/sessions")
+                prow = next(s for s in (await profile_list.json())["data"] if s["id"] == "api-wake")
+                assert prow["live"] is True
+                assert prow["metadata"]["work_ids"] == ["card-1"]
+        finally:
+            db.close()
+
+    @pytest.mark.asyncio
+    async def test_list_without_wake_does_not_invent_work(self, adapter, tmp_path, monkeypatch):
+        from hermes_state import SessionDB
+
+        db_path = tmp_path / "sessions.db"
+        db = SessionDB(db_path=db_path)
+        db.create_session(session_id="api-idle", source="api_server")
+        monkeypatch.setattr(adapter, "_ensure_session_db", lambda: db)
+        try:
+            app = _session_app(adapter)
+            async with TestClient(TestServer(app)) as cli:
+                listed = await cli.get("/api/sessions")
+                row = next(s for s in (await listed.json())["data"] if s["id"] == "api-idle")
+                assert row["live"] is False
+                assert row["metadata"]["work_ids"] == []
+        finally:
+            db.close()

@@ -441,6 +441,91 @@ class TestWebServerEndpoints:
         row = next(s for s in self.client.get("/api/sessions").json()["sessions"] if s["id"] == "bool-arch")
         assert row["archived"] is False
 
+    def test_wake_with_work_ref_lists_and_gets_live_work(self):
+        """After POST /prompt with work_ref, list/get emit Hermes-owned live+work."""
+        from hermes_state import SessionDB
+
+        db = SessionDB()
+        try:
+            db.create_session(session_id="wake-owner", source="cli")
+        finally:
+            db.close()
+
+        wake = self.client.post(
+            "/api/sessions/wake-owner/prompt",
+            json={"work_ref": "99503cb2", "owner": "alpha", "profile": "default"},
+        )
+        assert wake.status_code == 200
+        woken = wake.json()["session"]
+        assert woken["live"] is True
+        assert woken["metadata"]["work_ids"] == ["99503cb2"]
+        assert woken["owner"] == "alpha"
+        assert woken["profile"] == "default"
+
+        listed = next(
+            s for s in self.client.get("/api/sessions").json()["sessions"]
+            if s["id"] == "wake-owner"
+        )
+        assert listed["live"] is True
+        assert listed["metadata"]["work_ids"] == ["99503cb2"]
+        assert listed["is_active"] is True
+
+        detail = self.client.get("/api/sessions/wake-owner").json()
+        assert detail["live"] is True
+        assert detail["metadata"]["work_ids"] == ["99503cb2"]
+
+        profile_listed = next(
+            s for s in self.client.get("/api/profiles/sessions").json()["sessions"]
+            if s["id"] == "wake-owner"
+        )
+        assert profile_listed["live"] is True
+        assert profile_listed["metadata"]["work_ids"] == ["99503cb2"]
+        assert self.client.get("/api/profiles/sessions/wake-owner").json()["live"] is True
+
+    def test_prompt_without_work_ref_does_not_invent_work_or_live(self):
+        from hermes_state import SessionDB
+
+        db = SessionDB()
+        try:
+            db.create_session(session_id="no-work", source="cli")
+        finally:
+            db.close()
+
+        resp = self.client.post("/api/sessions/no-work/prompt", json={"prompt": "hello"})
+        assert resp.status_code == 200
+        session = resp.json()["session"]
+        assert session["live"] is False
+        assert session["metadata"]["work_ids"] == []
+
+        listed = next(
+            s for s in self.client.get("/api/sessions").json()["sessions"]
+            if s["id"] == "no-work"
+        )
+        assert listed["is_active"] is True
+        assert listed["live"] is False
+        assert listed["metadata"]["work_ids"] == []
+
+    def test_is_active_alone_is_not_live(self):
+        """Dashboard recency (is_active) must not satisfy the Weave live contract."""
+        from hermes_state import SessionDB
+
+        db = SessionDB()
+        try:
+            db.create_session(session_id="active-only", source="cli")
+        finally:
+            db.close()
+
+        listed = next(
+            s for s in self.client.get("/api/sessions").json()["sessions"]
+            if s["id"] == "active-only"
+        )
+        assert listed["is_active"] is True
+        assert listed["live"] is False
+        assert listed["metadata"]["work_ids"] == []
+        detail = self.client.get("/api/sessions/active-only").json()
+        assert detail["live"] is False
+        assert detail["metadata"]["work_ids"] == []
+
     def test_rename_response_omits_archived_when_not_set(self):
         """Title-only PATCH keeps its legacy {ok, title} response shape."""
         from hermes_state import SessionDB

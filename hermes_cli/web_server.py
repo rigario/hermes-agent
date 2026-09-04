@@ -1512,6 +1512,7 @@ async def get_sessions(
                 archived_only=archived_only,
             )
             now = time.time()
+            from hermes_state import apply_session_live_work
             for s in sessions:
                 s["is_active"] = (
                     s.get("ended_at") is None
@@ -1519,6 +1520,7 @@ async def get_sessions(
                 )
                 # SQLite stores the flag as 0/1; expose a real JSON boolean.
                 s["archived"] = bool(s.get("archived"))
+                apply_session_live_work(s)
             return {"sessions": sessions, "total": total, "limit": limit, "offset": offset}
         finally:
             db.close()
@@ -4471,16 +4473,65 @@ async def get_session_stats():
 
 @app.get("/api/sessions/{session_id}")
 async def get_session_detail(session_id: str):
-    from hermes_state import SessionDB
+    from hermes_state import SessionDB, apply_session_live_work
     db = SessionDB()
     try:
         sid = db.resolve_session_id(session_id)
         session = db.get_session(sid) if sid else None
         if not session:
             raise HTTPException(status_code=404, detail="Session not found")
-        return session
+        session["archived"] = bool(session.get("archived"))
+        return apply_session_live_work(session)
     finally:
         db.close()
+
+
+def _session_prompt_work_ref(body: Dict[str, Any]) -> str:
+    raw = body.get("work_ref")
+    if raw is None:
+        raw = body.get("work_id")
+    return str(raw or "").strip()
+
+
+async def _prompt_session_work(session_id: str, body: Dict[str, Any]) -> Dict[str, Any]:
+    """Persist Work Start ``work_ref`` onto the Hermes session store."""
+    from hermes_state import SessionDB, apply_session_live_work
+    db = SessionDB()
+    try:
+        sid = db.resolve_session_id(session_id)
+        if not sid:
+            raise HTTPException(status_code=404, detail="Session not found")
+        work_ref = _session_prompt_work_ref(body)
+        if work_ref:
+            db.attach_session_work(
+                sid,
+                work_ref,
+                owner=body.get("owner"),
+                profile=body.get("profile"),
+            )
+        session = db.get_session(sid)
+        session["archived"] = bool(session.get("archived"))
+        apply_session_live_work(session)
+        return {
+            "accepted": True,
+            "ok": True,
+            "session_id": sid,
+            "session": session,
+        }
+    finally:
+        db.close()
+
+
+@app.post("/api/sessions/{session_id}/prompt")
+async def prompt_session_endpoint(session_id: str, request: Request):
+    """Work Start wake: attach ``work_ref`` Hermes owns, then list/get can observe it."""
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    if not isinstance(body, dict):
+        body = {}
+    return await _prompt_session_work(session_id, body)
 
 
 
@@ -6125,6 +6176,36 @@ async def list_profiles_endpoint():
     except Exception:
         _log.exception("GET /api/profiles failed; falling back to profile directory scan")
         return {"profiles": _fallback_profile_dicts(profiles_mod)}
+
+
+# Literal ``/api/profiles/sessions`` family — Weave probes these as the
+# profile-scoped alias of dashboard ``/api/sessions``. Register before
+# ``/api/profiles/{name}`` so ``sessions`` is not captured as a profile name.
+@app.get("/api/profiles/sessions")
+async def get_profile_sessions(
+    limit: int = 20,
+    offset: int = 0,
+    min_messages: int = 0,
+    archived: str = "exclude",
+    order: str = "created",
+):
+    return await get_sessions(
+        limit=limit,
+        offset=offset,
+        min_messages=min_messages,
+        archived=archived,
+        order=order,
+    )
+
+
+@app.get("/api/profiles/sessions/{session_id}")
+async def get_profile_session_detail(session_id: str):
+    return await get_session_detail(session_id)
+
+
+@app.post("/api/profiles/sessions/{session_id}/prompt")
+async def prompt_profile_session_endpoint(session_id: str, request: Request):
+    return await prompt_session_endpoint(session_id, request)
 
 
 @app.post("/api/profiles")
