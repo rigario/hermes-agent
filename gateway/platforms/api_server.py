@@ -1424,13 +1424,17 @@ class APIServerAdapter(BasePlatformAdapter):
         work_ref = str(body.get("work_ref") or body.get("work_id") or "").strip()
         if work_ref:
             db = self._ensure_session_db()
-            db.attach_session_work(
-                session_id,
-                work_ref,
-                owner=body.get("owner"),
-                profile=body.get("profile"),
+            owner = str(body.get("owner") or "").strip() or None
+            profile = str(body.get("profile") or "").strip() or None
+            db.attach_session_work(session_id, work_ref, owner=owner, profile=profile)
+            refreshed = db.get_session(session_id)
+            if refreshed:
+                session = refreshed
+        if not session:
+            return web.json_response(
+                _openai_error(f"Session not found: {session_id}", code="session_not_found"),
+                status=404,
             )
-            session = db.get_session(session_id) or session
         return web.json_response({
             "object": "hermes.session",
             "accepted": True,

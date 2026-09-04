@@ -3763,7 +3763,9 @@ class TestSessionLiveWork:
         meta = db.get_session_metadata("s1")
         assert meta["live"] is True
         assert meta["work_ids"] == ["work-a"]
-        viewed = apply_session_live_work(db.get_session("s1"))
+        row = db.get_session("s1")
+        assert row is not None
+        viewed = apply_session_live_work(row)
         assert viewed["live"] is True
         assert viewed["metadata"]["work_ids"] == ["work-a"]
         assert viewed["owner"] == "alpha"
@@ -3772,7 +3774,9 @@ class TestSessionLiveWork:
     def test_attach_empty_work_ref_is_refused(self, db):
         db.create_session(session_id="s1", source="cli")
         assert db.attach_session_work("s1", "  ") is False
-        viewed = apply_session_live_work(db.get_session("s1"))
+        row = db.get_session("s1")
+        assert row is not None
+        viewed = apply_session_live_work(row)
         assert viewed["live"] is False
         assert viewed["metadata"]["work_ids"] == []
 
@@ -3786,7 +3790,9 @@ class TestSessionLiveWork:
         db.create_session(session_id="s1", source="cli")
         db.attach_session_work("s1", "work-a")
         db.set_session_archived("s1", True)
-        viewed = apply_session_live_work(db.get_session("s1"))
+        row = db.get_session("s1")
+        assert row is not None
+        viewed = apply_session_live_work(row)
         assert viewed["live"] is False
         assert viewed["metadata"]["work_ids"] == ["work-a"]
 

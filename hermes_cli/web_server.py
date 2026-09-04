@@ -4503,13 +4503,12 @@ async def _prompt_session_work(session_id: str, body: Dict[str, Any]) -> Dict[st
             raise HTTPException(status_code=404, detail="Session not found")
         work_ref = _session_prompt_work_ref(body)
         if work_ref:
-            db.attach_session_work(
-                sid,
-                work_ref,
-                owner=body.get("owner"),
-                profile=body.get("profile"),
-            )
+            owner = str(body.get("owner") or "").strip() or None
+            profile = str(body.get("profile") or "").strip() or None
+            db.attach_session_work(sid, work_ref, owner=owner, profile=profile)
         session = db.get_session(sid)
+        if not session:
+            raise HTTPException(status_code=404, detail="Session not found")
         session["archived"] = bool(session.get("archived"))
         apply_session_live_work(session)
         return {

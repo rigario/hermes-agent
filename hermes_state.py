@@ -145,15 +145,13 @@ def session_owned_work_ids(metadata: Dict[str, Any]) -> List[str]:
     return owned
 
 
-def apply_session_live_work(session: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+def apply_session_live_work(session: Dict[str, Any]) -> Dict[str, Any]:
     """Project Hermes-owned ``live`` and ``metadata.work_ids`` onto a session row.
 
     ``is_active`` is a dashboard activity heuristic and is not live. A
     session is live only when Hermes stored that fact (Work Start wake).
     Work ids are only those Hermes persisted — omit/empty stays honest.
     """
-    if not session:
-        return session
     meta = parse_session_metadata(session.get("metadata"))
     work_ids = session_owned_work_ids(meta)
     archived = bool(session.get("archived"))
@@ -1529,8 +1527,8 @@ class SessionDB:
         session_id: str,
         work_ref: str,
         *,
-        owner: str = None,
-        profile: str = None,
+        owner: Optional[str] = None,
+        profile: Optional[str] = None,
     ) -> bool:
         """Persist a work id this session owns and mark the session live.
 
